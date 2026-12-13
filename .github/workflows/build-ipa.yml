@@ -1,0 +1,49 @@
+# Builds an unsigned ChessLens.ipa on a GitHub-hosted Mac. Sign + install it from Windows with Sideloadly.
+name: Build iOS app
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Fetch Stockfish + NNUE networks
+        run: bash scripts/fetch_stockfish.sh
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (unsigned, for device)
+        run: |
+          set -o pipefail
+          xcodebuild -project ChessLens.xcodeproj -target ChessLens -configuration Release \
+            -sdk iphoneos SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/ChessLens.app Payload/
+          zip -qry ChessLens.ipa Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChessLens-ipa
+          path: ChessLens.ipa
+
+      - name: Upload build log (also on failure)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
