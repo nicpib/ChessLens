@@ -1,0 +1,6 @@
+*.xcodeproj
+xcuserdata/
+DerivedData/
+ChessLens/Engine/Stockfish/
+ChessLens/Resources/NNUE/*.nnue
+.DS_Store
