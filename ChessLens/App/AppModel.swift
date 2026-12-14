@@ -45,6 +45,7 @@ final class AppModel: ObservableObject {
     @Published var torchOn = false
     @Published private(set) var scanning = false
     @Published private(set) var datasetCount = 0
+    @Published private(set) var searchHint: String?
 
     let settings = AppSettings()
     let ar = ARCoordinator()
@@ -92,6 +93,7 @@ final class AppModel: ObservableObject {
         let p = ar.processor
         // All of these callbacks are delivered on the main queue.
         p.onCandidateBoard = { [weak self] c in MainActor.assumeIsolated { self?.handleCandidate(c) } }
+        p.onSearchHint = { [weak self] h in MainActor.assumeIsolated { self?.searchHint = h } }
         p.onStatus = { [weak self] s in MainActor.assumeIsolated { self?.trackingStatus = s } }
         p.onDetection = { [weak self] r, basedOn in MainActor.assumeIsolated { self?.handleDetection(r, basedOn: basedOn) } }
         ar.onFrameUpdate = { [weak self] in MainActor.assumeIsolated { self?.updateScreenCorners() } }
@@ -142,6 +144,7 @@ final class AppModel: ObservableObject {
         ar.clearBoard()
         candidateCorners = nil
         candidateStreak = 0
+        searchHint = nil
         screenCorners = []
         shownHint = nil
         phase = .searching
@@ -150,7 +153,7 @@ final class AppModel: ObservableObject {
 
     private func handleCandidate(_ corners: [SIMD3<Float>]) {
         guard phase == .searching else { return }
-        if let prev = candidateCorners, zip(prev, corners).allSatisfy({ simd_distance($0, $1) < 0.015 }) {
+        if let prev = candidateCorners, zip(prev, corners).allSatisfy({ simd_distance($0, $1) < 0.025 }) {
             candidateStreak += 1
         } else {
             candidateStreak = 0

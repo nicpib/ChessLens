@@ -24,6 +24,7 @@ final class FrameProcessor {
 
     // Callbacks are delivered on the main queue.
     var onCandidateBoard: (([SIMD3<Float>]) -> Void)?
+    var onSearchHint: ((String) -> Void)?
     var onStatus: ((TrackingStatus) -> Void)?
     var onDetection: ((MoveDetector.Result, Position) -> Void)?
 
@@ -173,15 +174,43 @@ final class FrameProcessor {
 
     // MARK: Searching
 
+    private var lastHint = ""
+
+    private func hint(_ s: String) {
+        guard s != lastHint else { return }
+        lastHint = s
+        DispatchQueue.main.async { self.onSearchHint?(s) }
+    }
+
     private func search(_ input: FrameInput) {
         frameCounter += 1
         guard frameCounter % 3 == 0, let session else { return }
-        guard let rect = detector.detectRectangle(in: input.pixelBuffer, imageSize: input.camera.imageResolution),
-              let world = detector.liftToWorld(rect, camera: input.camera, session: session) else { return }
+        let candidates = detector.detectCandidates(in: input.pixelBuffer, imageSize: input.camera.imageResolution)
+        guard !candidates.isEmpty else {
+            hint("No board outline seen. Get the whole board in view with a little table around it.")
+            return
+        }
+        // Pick the candidate that most looks like a checkerboard (not the table, a book, one square…).
+        var best: (quad: [CGPoint], score: Float)?
+        for quad in candidates.prefix(8) {
+            let s = detector.chessboardScore(pixelBuffer: input.pixelBuffer, quad: quad)
+            if s > (best?.score ?? 0) { best = (quad, s) }
+        }
+        guard let board = best, board.score > 0.3 else {
+            hint("Outlines found, but none look like a chessboard. Try more light or a more top-down angle.")
+            return
+        }
+        guard let world = detector.liftToWorld(board.quad, camera: input.camera, session: session) else {
+            hint("Board seen. Finding the table surface: move the phone slowly side to side.")
+            return
+        }
         let labelled = detector.initialLabeling(world, cameraPosition: input.camera.position)
-        // Reject implausible sizes (real boards: 25–70 cm playing area).
         let side = simd_distance(labelled[0], labelled[1])
-        guard side > 0.18, side < 0.8 else { return }
+        guard side > 0.08, side < 1.2 else {
+            hint("Board seen, but its size looks wrong (\(Int(side * 100)) cm). Move the phone slowly so AR tracking settles.")
+            return
+        }
+        hint("Board found. Hold still to lock it.")
         DispatchQueue.main.async { self.onCandidateBoard?(labelled) }
     }
 

@@ -61,6 +61,11 @@ struct SearchingCard: View {
                          ? (settings.autoLockBoard ? "Hold still to lock it, or tap Lock." : "Tap Lock when the outline matches.")
                          : "Frame the whole board from about 45°, with White's side nearest you.")
                         .font(.footnote).foregroundStyle(.secondary)
+                    if let hint = model.searchHint, !model.hasCandidate {
+                        Label(hint, systemImage: "info.circle")
+                            .font(.caption).foregroundStyle(.cyan)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             HStack {

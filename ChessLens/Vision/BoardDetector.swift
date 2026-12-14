@@ -13,29 +13,77 @@ final class BoardDetector {
 
     init(imager: BoardImager) { self.imager = imager }
 
-    /// Returns the board outline as image pixel corners (any order) if one is visible.
-    func detectRectangle(in pixelBuffer: CVPixelBuffer, imageSize: CGSize) -> [CGPoint]? {
+    /// All quadrilaterals in the frame that could be a board outline, largest first, as image
+    /// pixel corners (bl, br, tr, tl). Vision often reports the table, a book or a single square
+    /// too, so callers must check each one with `chessboardScore`.
+    func detectCandidates(in pixelBuffer: CVPixelBuffer, imageSize: CGSize) -> [[CGPoint]] {
         let request = VNDetectRectanglesRequest()
-        request.minimumAspectRatio = 0.25
+        request.minimumAspectRatio = 0.2        // a square board seen at a low angle is very flat
         request.maximumAspectRatio = 1.0
-        request.minimumSize = 0.2
-        request.maximumObservations = 6
-        request.quadratureTolerance = 40
-        request.minimumConfidence = 0.4
+        request.minimumSize = 0.12
+        request.maximumObservations = 16
+        request.quadratureTolerance = 45
+        request.minimumConfidence = 0.25
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
         try? handler.perform([request])
-        guard let obs = request.results, !obs.isEmpty else { return nil }
+        let obs = request.results ?? []
         func area(_ o: VNRectangleObservation) -> CGFloat {
             let p = [o.topLeft, o.topRight, o.bottomRight, o.bottomLeft]
             var a: CGFloat = 0
             for i in 0..<4 { let j = (i + 1) % 4; a += p[i].x * p[j].y - p[j].x * p[i].y }
             return abs(a) / 2
         }
-        guard let best = obs.max(by: { area($0) * CGFloat($0.confidence) < area($1) * CGFloat($1.confidence) }) else { return nil }
         // Vision: normalised, origin bottom-left → pixels, origin top-left.
-        return [best.topLeft, best.topRight, best.bottomRight, best.bottomLeft].map {
-            CGPoint(x: $0.x * imageSize.width, y: (1 - $0.y) * imageSize.height)
+        return obs.sorted { area($0) > area($1) }.map { o in
+            [o.bottomLeft, o.bottomRight, o.topRight, o.topLeft].map {
+                CGPoint(x: $0.x * imageSize.width, y: (1 - $0.y) * imageSize.height)
+            }
         }
+    }
+
+    /// How much an image quad looks like an 8×8 checkerboard: light/dark contrast between the two
+    /// square colours (robust medians, so pieces don't spoil it) times how consistently the
+    /// squares alternate. ~0 for a plain rectangle, > 0.35 for a real board.
+    func chessboardScore(pixelBuffer: CVPixelBuffer, quad: [CGPoint]) -> Float {
+        guard let img = imager.boardImage(from: pixelBuffer, quad: quad) else { return 0 }
+        let d = SquareDescriptors(image: img)
+        // Grid may be offset by a wooden border, so also try a slightly shrunk quad.
+        var best: Float = 0
+        for inset in [0.0, 0.04, 0.08] as [CGFloat] {
+            let q = inset == 0 ? quad : Self.shrink(quad, by: inset)
+            let desc: SquareDescriptors
+            if inset == 0 { desc = d } else {
+                guard let i2 = imager.boardImage(from: pixelBuffer, quad: q) else { continue }
+                desc = SquareDescriptors(image: i2)
+            }
+            best = max(best, Self.checkerScore(desc))
+        }
+        return best
+    }
+
+    static func checkerScore(_ d: SquareDescriptors) -> Float {
+        var even: [Float] = [], odd: [Float] = []
+        for sq in Square.all {
+            if (sq.file + sq.rank) % 2 == 0 { even.append(d.brightness[sq.index]) } else { odd.append(d.brightness[sq.index]) }
+        }
+        even.sort(); odd.sort()
+        let me = even[16], mo = odd[16]
+        let contrast = abs(me - mo)
+        let mid = (me + mo) / 2
+        let evenDark = me < mo
+        var agree = 0
+        for sq in Square.all {
+            let isEven = (sq.file + sq.rank) % 2 == 0
+            let dark = d.brightness[sq.index] < mid
+            if dark == (isEven == evenDark) { agree += 1 }
+        }
+        let consistency = Float(agree) / 64       // 0.5 = random, 1 = perfect checkerboard
+        return contrast * max(0, (consistency - 0.5) * 2)
+    }
+
+    static func shrink(_ q: [CGPoint], by f: CGFloat) -> [CGPoint] {
+        let c = CGPoint(x: q.map(\.x).reduce(0, +) / 4, y: q.map(\.y).reduce(0, +) / 4)
+        return q.map { CGPoint(x: $0.x + (c.x - $0.x) * f, y: $0.y + (c.y - $0.y) * f) }
     }
 
     /// Casts image corners onto the table. Returns world points in the same order.
@@ -43,8 +91,15 @@ final class BoardDetector {
         var out: [SIMD3<Float>] = []
         for p in imageCorners {
             let ray = camera.ray(throughPixel: p)
-            let query = ARRaycastQuery(origin: ray.origin, direction: ray.direction, allowing: .estimatedPlane, alignment: .horizontal)
-            guard let hit = session.raycast(query).first else { return nil }
+            let targets: [(ARRaycastQuery.Target, ARRaycastQuery.TargetAlignment)] = [
+                (.existingPlaneGeometry, .horizontal), (.estimatedPlane, .horizontal),
+                (.existingPlaneInfinite, .horizontal), (.estimatedPlane, .any)]
+            var found: ARRaycastResult?
+            for (target, alignment) in targets {
+                let query = ARRaycastQuery(origin: ray.origin, direction: ray.direction, allowing: target, alignment: alignment)
+                if let hit = session.raycast(query).first { found = hit; break }
+            }
+            guard let hit = found else { return nil }
             let t = hit.worldTransform.columns.3
             out.append(SIMD3(t.x, t.y, t.z))
         }
